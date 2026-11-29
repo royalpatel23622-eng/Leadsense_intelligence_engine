@@ -8,6 +8,16 @@ Scans a public website, detects real technical / SEO / performance / UX / conver
 * Each opportunity separates: *confirmed technical problem* → *inferred business implication* → *potential commercial opportunity* → *purchasing intent (always "unverified")*.
 * Works fully without Ollama. With Ollama you additionally get grouped problems, plain-language interpretation and outreach suggestions.
 
+## What's new in 1.1
+
+* **Issues shown on the site itself**: the *On the site* tab shows desktop and mobile screenshots with numbered boxes on the exact elements behind findings
+  (images without alt, unlabeled form fields, broken links, generic CTAs, tiny tap targets, mobile overflow...). Each marker links to its finding and shows the HTML snippet.
+* **Feature ideas for each site**: a business-type guess (with matched keywords), an inventory of which features were/weren't detected (booking, FAQ, reviews, WhatsApp, map...),
+  rule-based suggestions, and **AI-tailored ideas from Ollama** based on the site's own headings and navigation. Ideas already present on the site are removed, claims about revenue/intent are stripped, and they are always labelled "ideas, not findings".
+* **Wider detection**: mixed content, cookie flags, server version banners, soft-404s, www/non-www duplicates, favicon, accessibility names, tap-target size, CTA below the fold, privacy link near email forms, legacy image formats, embedded form tools.
+* **Workability**: *Since the previous scan* comparison (fixed / new / worse), cancel a running scan, choose 5/10/20 pages per scan, element snippets inside each finding's evidence.
+* Reports saved by 1.0 still open (new sections simply show as empty).
+
 ## Quick start
 
 ```bash
@@ -75,7 +85,7 @@ Tiers: 80-100 high-priority, 60-79 good, 40-59 moderate, 0-39 low.
 ## Tests
 
 ```bash
-pytest -q        # 160+ tests; no external network needed
+pytest -q        # 180+ tests; no external network needed
 ```
 Covers URL security, fetcher (timeouts, redirects, size limits), crawler (robots, sitemap, page limit), every analyzer, signal integrity, opportunity mapping, scoring,
 Ollama provider against a fake Ollama server (valid, malformed, schema-violating, unavailable, injected output), and end-to-end API workflows against locally hosted sites

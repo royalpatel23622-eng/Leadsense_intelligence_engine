@@ -32,6 +32,7 @@ class FetchResult:
     error_type: str | None = None  # blocked | timeout | connect | tls | too_many_redirects | unsafe | other
     tls_valid: bool | None = None
     content_encoding: str | None = None
+    set_cookies: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -178,6 +179,7 @@ class Fetcher:
             result.headers = headers
             result.content_type = headers.get("content-type", "").split(";")[0].strip().lower()
             result.content_encoding = headers.get("content-encoding")
+            result.set_cookies = resp.headers.get_list("set-cookie")
             is_redirect = resp.status_code in (301, 302, 303, 307, 308)
             wants_body = read_body and not is_redirect and (
                 not result.content_type or result.content_type.startswith(TEXT_TYPES) or "xml" in result.content_type

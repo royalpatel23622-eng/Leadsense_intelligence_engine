@@ -115,3 +115,22 @@ details .in{padding:0 13px 12px;font-size:.88rem}
   nav{flex-direction:row;flex-wrap:wrap}.sys{margin:0;width:100%}
   .hero{grid-template-columns:1fr}
 }
+
+.chip.cancelled{background:var(--low-bg);color:var(--low)}
+.sel{padding:12px 10px;border-radius:10px;border:1px solid var(--rule);background:var(--surface);color:var(--ink);font:500 .95rem var(--font)}
+.tab.pill{border:1px solid var(--rule);border-radius:99px;margin:0 6px 6px 0;padding:6px 12px;font-size:.84rem}
+.tab.pill.on{background:var(--tint);border-color:var(--accent)}
+.sitegrid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:16px;align-items:start}
+.sitegrid.mobile{grid-template-columns:minmax(0,420px) minmax(0,1fr)}
+.shotwrap{min-width:0}.legend-col{position:sticky;top:12px;max-height:80vh;overflow:auto}
+.shot{position:relative;width:100%;border:1px solid var(--rule);border-radius:10px;overflow:hidden;background:var(--surface)}
+.shot img{display:block;width:100%;height:100%;object-fit:fill}
+.mk{position:absolute;border:2px solid var(--high);background:rgba(194,65,12,.12);padding:0;cursor:pointer;border-radius:3px}
+.mk.critical{border-color:var(--crit);background:rgba(180,35,24,.14)}.mk.medium{border-color:var(--med);background:rgba(161,98,7,.14)}.mk.low{border-color:var(--low);background:rgba(82,96,109,.14)}
+.mk i{position:absolute;left:-2px;top:-2px;transform:translate(-30%,-60%);background:var(--ink);color:var(--bg);font:700 10px/1 var(--font);padding:2px 5px;border-radius:99px;font-style:normal;white-space:nowrap}
+.mk.hot,.lg.hot{outline:3px solid var(--accent);outline-offset:1px;z-index:3}.mk.hot{background:rgba(31,79,216,.2)}
+.lg{display:flex;gap:10px;padding:10px 6px;border-top:1px solid var(--rule);cursor:pointer;border-radius:8px}.lg:first-of-type{border-top:0}.lg:hover{background:var(--tint)}
+.badge{flex:none;width:22px;height:22px;border-radius:99px;background:var(--ink);color:var(--bg);display:grid;place-items:center;font:700 .72rem var(--font)}
+.snip{display:block;margin-top:4px;padding:5px 8px;background:var(--bg);border:1px solid var(--rule);border-radius:6px;font:11px/1.4 ui-monospace,Menlo,Consolas,monospace;word-break:break-all;white-space:pre-wrap;color:var(--muted)}
+.idea{margin-bottom:12px}
+@media (max-width:900px){.sitegrid,.sitegrid.mobile{grid-template-columns:minmax(0,1fr)}.legend-col{position:static;max-height:none}}

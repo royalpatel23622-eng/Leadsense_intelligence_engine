@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import traceback
 from datetime import datetime, timezone
@@ -9,15 +10,17 @@ from urllib.parse import urlsplit
 
 from sqlalchemy import select
 
-from app.ai.service import AIResult, run_ai_analysis
+from app.ai.service import AIResult, run_ai_analysis, run_ai_features
 from app.config import Settings
 from app.crawler.engine import CrawlEngine
 from app.database.models import AIAnalysis, Opportunity, Page, Scan, ScanLog, Signal, Website
 from app.database.session import session_scope
+from app.intelligence.business import detect_business, feature_inventory, suggest_features
 from app.intelligence.pipeline import run_opportunity_engine, run_signal_detection
 from app.intelligence.recommendations import deterministic_summary
 from app.intelligence.report import build_limitations, build_report, compute_health
 from app.security import UnsafeURLError, assert_public_url
+from app.services.visuals import build_visuals, content_brief, remove_shots
 
 logger = logging.getLogger("websignal")
 ACTIVE = ("queued", "running")
@@ -41,9 +44,10 @@ class ScanService:
         self.ai_provider = ai_provider  # injectable for tests
         self._sem = asyncio.Semaphore(settings.max_concurrent_scans)
         self._tasks: set[asyncio.Task] = set()
+        self._by_scan: dict[str, asyncio.Task] = {}
 
     # ---------- creation ----------
-    async def create_scan(self, raw_url: str) -> Scan:
+    async def create_scan(self, raw_url: str, max_pages: int | None = None) -> Scan:
         target = await assert_public_url(raw_url, self.s.allow_private_networks)  # raises UnsafeURLError
         key = domain_key(target.url) if not self.s.allow_private_networks else (urlsplit(target.url).netloc.lower())
         with session_scope() as db:
@@ -64,11 +68,20 @@ class ScanService:
             db.add(ScanLog(scan_id=scan.id, level="info", message=f"Scan queued for {target.url}"))
             return scan
 
-    def start(self, scan_id: str) -> asyncio.Task:
-        task = asyncio.create_task(self.run(scan_id))
+    def start(self, scan_id: str, max_pages: int | None = None) -> asyncio.Task:
+        task = asyncio.create_task(self.run(scan_id, max_pages))
         self._tasks.add(task)
+        self._by_scan[scan_id] = task
         task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(lambda _t, sid=scan_id: self._by_scan.pop(sid, None))
         return task
+
+    def cancel(self, scan_id: str) -> bool:
+        task = self._by_scan.get(scan_id)
+        if task and not task.done():
+            task.cancel()
+            return True
+        return False
 
     async def wait_all(self):
         if self._tasks:
@@ -94,14 +107,15 @@ class ScanService:
         return cb
 
     # ---------- main pipeline ----------
-    async def run(self, scan_id: str) -> None:
+    async def run(self, scan_id: str, max_pages: int | None = None) -> None:
         async with self._sem:
             log = self._log(scan_id)
             self._update(scan_id, status="running", stage="starting", progress=2, started_at=_now(), status_message="Starting scan")
             try:
                 with session_scope() as db:
                     url = db.get(Scan, scan_id).url
-                engine = CrawlEngine(self.s, log, self._progress(scan_id))
+                cfg = dataclasses.replace(self.s, max_pages=max(1, min(int(max_pages), 30))) if max_pages else self.s
+                engine = CrawlEngine(cfg, log, self._progress(scan_id))
                 ctx = await engine.run(url)
                 if ctx.unreachable:
                     log("error", f"Website unreachable: {ctx.fetch_error}")
@@ -115,17 +129,31 @@ class ScanService:
                 opps = run_opportunity_engine(ctx, signals)
                 log("info", f"{len(opps)} opportunity(ies) identified")
                 scan_meta = {"id": scan_id, "url": url}
-                report = build_report(scan=scan_meta, ctx=ctx, signals=signals, opps=opps, ai=None, ai_status="pending", ai_error=None)
+                ctx.business = detect_business(ctx)
+                ctx.feature_inventory = feature_inventory(ctx)
+                visuals = build_visuals(scan_id, ctx, signals, self.s.screenshots_dir)
+                log("info", f"Business profile: {ctx.business['label']} (confidence {ctx.business['confidence']}); {len(visuals)} annotated screenshot(s)")
+                extras = {"business_profile": ctx.business, "feature_inventory": ctx.feature_inventory, "visual": visuals, "content_brief": content_brief(ctx),
+                          "feature_suggestions": {"rule_based": suggest_features(ctx.business, ctx.feature_inventory, signals), "ai": None}}
+                report = build_report(scan=scan_meta, ctx=ctx, signals=signals, opps=opps, ai=None, ai_status="pending", ai_error=None, extras=extras)
                 report["overview"]["summary"] = deterministic_summary(ctx.host, signals, opps, len(ctx.pages), report["technical_health"])
                 await self._progress(scan_id)("ai", 92, "Running AI interpretation")
                 ai = await run_ai_analysis(self.s, report, self.ai_provider)
                 log("info" if ai.status == "ok" else "warning", f"AI analysis: {ai.status}" + (f" ({ai.error})" if ai.error else ""))
+                await self._progress(scan_id)("ai", 96, "Generating feature ideas")
+                feats = await run_ai_features(self.s, report, self.ai_provider)
+                log("info" if feats["status"] == "ok" else "warning", f"AI feature ideas: {feats['status']} ({len(feats['ideas'])} idea(s))" + (f" - {feats['error']}" if feats["error"] else ""))
+                report["feature_suggestions"]["ai"] = feats
                 self._apply_ai(report, ai, ctx, len(ctx.pages))
                 self._persist(scan_id, ctx, signals, opps, report, ai)
                 final = "blocked" if ctx.blocked_by_robots else "completed"
                 self._update(scan_id, status=final, stage="done", progress=100, finished_at=_now(), status_message="Scan complete" if final == "completed" else "Blocked by robots.txt",
                              error=None if final == "completed" else "robots.txt disallows crawling this site; no pages were scanned.")
                 log("info", f"Scan {final}")
+            except asyncio.CancelledError:
+                log("warning", "Scan cancelled by user")
+                remove_shots(self.s.screenshots_dir, scan_id)
+                self._update(scan_id, status="cancelled", stage="cancelled", progress=100, finished_at=_now(), error="Scan cancelled.", status_message="Cancelled")
             except UnsafeURLError as exc:
                 log("error", f"URL rejected: {exc}")
                 self._update(scan_id, status="failed", stage="failed", progress=100, finished_at=_now(), error=f"URL rejected: {exc}")
@@ -184,8 +212,12 @@ class ScanService:
                 raise LookupError("Scan or report not found")
             report = dict(scan.report)
         ai = await run_ai_analysis(self.s, report, self.ai_provider)
+        feats = await run_ai_features(self.s, report, self.ai_provider)
         report["ai_analysis"] = {"status": ai.status, "error": ai.error, "provider": ai.provider, "model": ai.model,
                                  "analysis": ai.analysis, "warnings": ai.warnings, "duration_ms": ai.duration_ms}
+        fs = dict(report.get("feature_suggestions") or {"rule_based": [], "ai": None})
+        fs["ai"] = feats
+        report["feature_suggestions"] = fs
         insights = {i["opportunity_id"]: i for i in (ai.analysis or {}).get("opportunity_insights", [])}
         for o in report["opportunities"]:
             o["ai_notes"] = insights.get(o["rule_id"])

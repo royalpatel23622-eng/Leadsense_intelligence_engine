@@ -53,12 +53,16 @@ def build_limitations(ctx: SiteContext, pages_scanned: int, ai_status: str) -> l
         lim.append(f"{ctx.discovered_not_crawled} additional internal URL(s) were discovered but not crawled (page limit).")
     if any(p.rendered_with_browser for p in ctx.pages):
         lim.append("Some pages needed JavaScript rendering; their content was analysed from the rendered DOM.")
+    if ctx.business is not None:
+        lim.append("The business type is a keyword-based guess shown with its evidence. Feature suggestions are ideas for a conversation, not detected needs; a feature marked 'not detected' may exist elsewhere.")
+    if any(br.screenshot and br.doc_height > br.shot_h for br in ctx.browser.values()):
+        lim.append("Screenshots cover only the top of long pages (desktop 4500px, mobile 3600px). Issues lower on the page are still listed, but without a marker.")
     if ai_status != "ok":
         lim.append("AI interpretation was not available for this scan; all findings, opportunities and scores are deterministic.")
     return lim
 
 
-def build_report(*, scan: dict, ctx: SiteContext, signals: list[Signal], opps: list[Opportunity], ai: dict | None, ai_status: str, ai_error: str | None) -> dict:
+def build_report(*, scan: dict, ctx: SiteContext, signals: list[Signal], opps: list[Opportunity], ai: dict | None, ai_status: str, ai_error: str | None, extras: dict | None = None) -> dict:
     pages = ctx.pages
     html_pages = ctx.html_pages
     n = len(html_pages) or len(pages)
@@ -70,7 +74,7 @@ def build_report(*, scan: dict, ctx: SiteContext, signals: list[Signal], opps: l
     tech_by_cat: dict[str, list] = {}
     for t in ctx.technologies:
         tech_by_cat.setdefault(t["category"], []).append(t)
-    return {
+    report = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "overview": {
             "domain": host, "input_url": scan["url"], "final_url": ctx.final_url, "https": ctx.https_in_use,
@@ -100,3 +104,5 @@ def build_report(*, scan: dict, ctx: SiteContext, signals: list[Signal], opps: l
             "unverified_purchasing_intent": "Always unverified. Never assumed.",
         },
     }
+    report.update(extras or {})
+    return report

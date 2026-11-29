@@ -84,6 +84,12 @@ class PageData:
     social_links: list = field(default_factory=list)
     address_hint: bool = False
     iframes: list = field(default_factory=list)
+    mixed_resources: list = field(default_factory=list)  # http:// subresources on an https page
+    empty_links: list = field(default_factory=list)  # links/buttons with no accessible name
+    has_favicon: bool = False
+    has_privacy_link: bool = False
+    image_exts: list = field(default_factory=list)
+    details_count: int = 0
     html: str = ""  # raw html kept in memory for analyzers; not persisted
 
     @property
@@ -245,6 +251,32 @@ def parse_html(html: str, url: str, base_host: str, *, depth: int = 0) -> dict:
         ctas.append({"text": txt, "tag": el.name, "styled_button": any(k in cls for k in ("btn", "button", "cta", "primary")) or el.name == "button",
                      "in_header": bool(el.find_parent(["header", "nav"])), "href": el.get("href", "")[:120] if el.name == "a" else ""})
     out["cta_candidates"] = ctas[:25]
+
+
+    # ---- extra precision facts ----
+    mixed = []
+    if url.lower().startswith("https://"):
+        for tag, attr in (("script", "src"), ("link", "href"), ("img", "src"), ("iframe", "src"), ("source", "src"), ("video", "src"), ("audio", "src")):
+            for el in soup.find_all(tag):
+                if tag == "link" and not any(r in (el.get("rel") or []) for r in ("stylesheet", "icon", "preload")):
+                    continue
+                v = (el.get(attr) or "").strip()
+                if v.lower().startswith("http://"):
+                    mixed.append({"tag": tag, "url": v[:200], "active": tag in ("script", "iframe") or tag == "link"})
+    out["mixed_resources"] = mixed[:30]
+    empty = []
+    for el in soup.find_all(["a", "button"]):
+        if el.name == "a" and not el.get("href"):
+            continue
+        has_name = bool(_clean(el.get_text(), 50)) or el.get("aria-label") or el.get("aria-labelledby") or el.get("title") or \
+            el.find("img", alt=lambda v: v and v.strip()) or (el.find("svg") and el.find("svg").find("title")) or el.get("value")
+        if not has_name:
+            empty.append({"tag": el.name, "href": (el.get("href") or "")[:120]})
+    out["empty_links"] = empty[:30]
+    out["has_favicon"] = bool(soup.find("link", rel=lambda r: r and any(x in ("icon", "shortcut") for x in (r if isinstance(r, list) else r.split()))))
+    out["has_privacy_link"] = any("privacy" in (l["href"] or "").lower() or "privacy" in (l["text"] or "").lower() for l in links)
+    out["image_exts"] = [re.sub(r"[?#].*$", "", i["src"]).rsplit(".", 1)[-1].lower() for i in images if i.get("src") and "." in re.sub(r"[?#].*$", "", i["src"]).rsplit("/", 1)[-1]][:100]
+    out["details_count"] = len(soup.find_all("details"))
 
     for tag in soup(["script", "style", "noscript", "template", "svg"]):
         tag.decompose()

@@ -1,6 +1,7 @@
 """Technical intelligence: HTTP health, HTTPS/TLS, metadata, crawlability. Evidence-only; no guesses."""
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 
 from app.analyzers.context import SiteContext
@@ -113,7 +114,50 @@ def analyze(ctx: SiteContext, col: SignalCollector) -> None:
             lim = BIG_IMAGE if lr["type"] == "img" else BIG_JS_CSS
             if lr["bytes"] > lim:
                 col.add("large_resource", lr["url"], f"{lr['type']} transferred {lr['bytes']/1024:.0f} KB in browser measurement")
+    extra_checks(ctx, col)
 
 
 def ctx_limit_text(p) -> str:
     return "the maximum response size"
+
+
+SESSION_LIKE = re.compile(r"(sess|auth|token|sid|login|jwt|csrf)", re.I)
+VERSIONED = re.compile(r"[A-Za-z][\w.\-]*/\d+(\.\d+)+|\b\d+\.\d+\.\d+\b|PHP/\d")
+
+
+def extra_checks(ctx: SiteContext, col: SignalCollector) -> None:
+    """Precision checks added in v1.1: mixed content, cookies, server banner, 404 handling, hostname variants."""
+    home = ctx.homepage
+    site_url = ctx.final_url
+    for p in ctx.html_pages:
+        if p.mixed_resources:
+            active = [m for m in p.mixed_resources if m.get("active")]
+            first = (active or p.mixed_resources)[0]
+            col.add("mixed_content", p.final_url, f"{len(p.mixed_resources)} http:// resource(s) on an https page, e.g. <{first['tag']}> {first['url'][:90]}",
+                    severity="high" if active else None, resources=p.mixed_resources[:5])
+    # cookies (homepage response only)
+    if home and ctx.homepage_cookies:
+        weak = []
+        for raw in ctx.homepage_cookies[:20]:
+            name = raw.split("=", 1)[0].strip()
+            flags = raw.lower()
+            lacks_secure = ctx.https_in_use and "secure" not in [f.strip() for f in flags.split(";")[1:]]
+            lacks_httponly = SESSION_LIKE.search(name) and "httponly" not in flags
+            if lacks_secure or lacks_httponly:
+                miss = [x for x, bad in (("Secure", lacks_secure), ("HttpOnly", lacks_httponly)) if bad]
+                weak.append(f"{name} (missing {'+'.join(miss)})")
+        if weak:
+            col.add("insecure_cookies", home.final_url, "Cookies set without security flags: " + "; ".join(weak[:4]), cookies=weak[:8])
+    hdrs = ctx.homepage_headers or {}
+    exposed = [f"{h}: {hdrs[h][:60]}" for h in ("server", "x-powered-by", "x-aspnet-version", "x-generator") if h in hdrs and VERSIONED.search(hdrs[h])]
+    if exposed and home:
+        col.add("server_info_exposed", home.final_url, "Version information in response headers: " + "; ".join(exposed))
+    nf = ctx.not_found_probe
+    if nf:
+        if nf["status"] == 200 and nf["html"]:
+            col.add("soft_404", nf["url"], f"A made-up URL returned HTTP 200 ({nf['words']} words of content) instead of 404")
+        elif nf["status"] == 404 and nf["html"] and nf["internal_links"] == 0:
+            col.add("plain_404_page", nf["url"], "The 404 page contains no links back to the site")
+    hv = ctx.host_variant_probe
+    if hv and hv.get("stays_on_variant"):
+        col.add("www_duplicate_content", hv["url"], f"{hv['url']} answers with HTTP {hv['status']} without redirecting to the main hostname")

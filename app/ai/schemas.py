@@ -33,3 +33,26 @@ class AIAnalysis(BaseModel):
     signal_groups: list[SignalGroup] = Field(default_factory=list, max_length=8)
     opportunity_insights: list[OpportunityInsight] = Field(default_factory=list, max_length=12)
     caveats: list[Short] = Field(default_factory=list, max_length=6)
+
+
+FEATURE_KEYS = ["booking", "live_chat", "messaging", "contact_form", "faq", "testimonials", "pricing", "blog", "newsletter",
+                "location_map", "search", "social_links", "portfolio", "video", "online_payment", "other"]
+
+
+def _effort(v):
+    v = str(v or "M").strip().upper()[:1]
+    return v if v in ("S", "M", "L") else "M"
+
+
+class FeatureIdea(BaseModel):
+    title: Short
+    category: str = "other"
+    why_it_fits: Medium
+    what_to_build: Medium
+    expected_benefit: Short = ""
+    effort: Annotated[str, BeforeValidator(_effort)] = "M"
+    related_signal_ids: list[str] = Field(default_factory=list, max_length=6)
+
+
+class FeatureIdeas(BaseModel):
+    ideas: list[FeatureIdea] = Field(default_factory=list, max_length=8)

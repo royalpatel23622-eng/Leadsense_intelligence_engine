@@ -60,6 +60,16 @@ def report_to_pdf(report: dict) -> bytes:
         s.append(p(f"Purchasing intent: {o['purchase_intent']}"))
         s.append(p("Score: " + ", ".join(f"{k.replace('_', ' ')} {v['value']:.0f} (x{v['weight']})" for k, v in o["score_dimensions"].items()), small))
         s.append(p(f"Outreach angle: {(o.get('ai_notes') or {}).get('outreach_angle') or o['outreach_angle']}"))
+    fs = report.get("feature_suggestions") or {}
+    ideas = list(fs.get("rule_based", [])) + list((fs.get("ai") or {}).get("ideas", []))
+    if ideas:
+        s.append(p("Feature ideas (suggestions for discussion, not findings)", h2))
+        biz = report.get("business_profile") or {}
+        if biz.get("label"):
+            s.append(p(f"Business type (keyword-based guess): {biz['label']}, confidence {biz.get('confidence')}", small))
+        for i in ideas:
+            tag = "AI idea" if i.get("source") == "ai" else "Rule-based"
+            s.append(p(f"[{tag}] {i['title']} (effort {i.get('effort', '?')}): {i['what_to_build']} Why: {i['why_it_fits']}"))
     ai = report["ai_analysis"]
     s.append(p("AI interpretation", h2))
     s.append(p(ai["analysis"]["executive_summary"] if ai.get("analysis") else f"Not available ({ai.get('status')}). Report is fully deterministic."))

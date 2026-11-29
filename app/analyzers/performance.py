@@ -22,6 +22,9 @@ def analyze(ctx: SiteContext, col: SignalCollector) -> None:
         no_dims = [i for i in p.images if i.get("src") and not (i.get("width") and i.get("height"))]
         if len(no_dims) >= 3:
             col.add("images_missing_dimensions", u, f"{len(no_dims)} of {len(p.images)} images have no width/height attributes")
+        raster = [e for e in p.image_exts if e in ("jpg", "jpeg", "png")]
+        if len(raster) >= 5 and not any(e in ("webp", "avif") for e in p.image_exts):
+            col.add("legacy_image_formats", u, f"{len(raster)} of {len(p.image_exts)} images are JPEG/PNG and none are WebP/AVIF")
         eager = [i for i in p.images if i.get("loading") != "lazy" and i.get("src")]
         if len(eager) > 8:
             col.add("images_not_lazy_loaded", u, f"{len(eager)} images have no loading=\"lazy\" (first few may legitimately be eager)")

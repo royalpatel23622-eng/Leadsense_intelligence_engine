@@ -73,6 +73,7 @@ async function history() {
 function newScan() {
   main.innerHTML = `<h1>New scan</h1><p class="lede">Enter a public website. The scanner reads up to 10 pages, respects robots.txt, and never contacts private networks.</p>
     <div class="card"><form id="f" class="formrow" novalidate><input id="u" type="text" inputmode="url" autocomplete="off" placeholder="https://example.com" aria-label="Website URL" required>
+    <select id="mp" class="sel" aria-label="Pages to scan"><option value="5">5 pages</option><option value="10" selected>10 pages</option><option value="20">20 pages</option></select>
     <button class="btn primary" id="go" type="submit">Start scan</button></form>
     <p class="hint">Only scan sites you are allowed to analyse. Findings are evidence-based; nothing is guessed.</p><div id="out"></div></div>`;
   $('#f').addEventListener('submit', async (e) => {
@@ -82,7 +83,7 @@ function newScan() {
     $('#go').disabled = true;
     $('#out').innerHTML = loading('Starting scan...');
     try {
-      const r = await api('/api/scans', { method: 'POST', body: JSON.stringify({ url }) });
+      const r = await api('/api/scans', { method: 'POST', body: JSON.stringify({ url, max_pages: Number($('#mp').value) }) });
       trackScan(r.id);
     } catch (err) { $('#out').innerHTML = errorBox(err.message); $('#go').disabled = false; }
   });
@@ -90,7 +91,8 @@ function newScan() {
 
 function trackScan(id) {
   let lastLog = 0;
-  $('#out').innerHTML = `<div class="progress"><div class="top"><span id="st"><span class="spin"></span> Queued</span><span id="pc">0%</span></div><div class="bar"><i id="pb" style="width:2%"></i></div><div class="log" id="log" aria-live="polite"></div><div id="done"></div></div>`;
+  $('#out').innerHTML = `<div class="progress"><div class="top"><span id="st"><span class="spin"></span> Queued</span><span id="pc">0%</span></div><div class="bar"><i id="pb" style="width:2%"></i></div><div class="log" id="log" aria-live="polite"></div><div id="done"><button class="btn small" id="cancel" style="margin-top:12px">Cancel scan</button></div></div>`;
+  $('#cancel').addEventListener('click', async () => { $('#cancel').disabled = true; try { await api(`/api/scans/${id}/cancel`, { method: 'POST' }); } catch (e) { $('#cancel').disabled = false; alert(e.message); } });
   clearInterval(pollTimer);
   const tick = async () => {
     try {
@@ -101,6 +103,7 @@ function trackScan(id) {
       if (['queued', 'running'].includes(s.status)) { $('#st').innerHTML = `<span class="spin"></span> ${esc(label(s.stage))}: ${esc(s.status_message || '')}`; return; }
       clearInterval(pollTimer);
       if (s.status === 'completed') { $('#st').textContent = 'Complete'; $('#done').innerHTML = `<div class="msg ok">Scan complete: ${s.pages_scanned} pages, ${s.total_signals} signals, ${s.total_opportunities} opportunities.</div><p><a class="btn primary" href="#/report/${esc(id)}">Open report</a></p>`; }
+      else if (s.status === 'cancelled') { $('#st').textContent = 'Cancelled'; $('#done').innerHTML = `<div class="msg info">Scan cancelled.</div><p><a class="btn" href="#/scan" onclick="setTimeout(()=>location.reload(),50)">Start another</a></p>`; }
       else if (s.status === 'blocked') { $('#st').textContent = 'Blocked'; $('#done').innerHTML = `<div class="msg warn">${esc(s.error)}</div><p><a class="btn" href="#/report/${esc(id)}">View partial report</a></p>`; }
       else { $('#st').textContent = 'Failed'; $('#done').innerHTML = errorBox(s.error || 'The scan failed.') + `<p><button class="btn" onclick="location.hash='#/scan';location.reload()">Try another URL</button></p>`; }
       $('#go') && ($('#go').disabled = false);
@@ -113,8 +116,8 @@ function trackScan(id) {
 async function report(id) {
   main.innerHTML = loading('Loading report...');
   try {
-    const data = await api(`/api/scans/${id}/report`);
-    renderReport(id, data.scan, data.report);
+    const [data, cmp] = await Promise.all([api(`/api/scans/${id}/report`), api(`/api/scans/${id}/compare`).catch(() => ({ previous: null }))]);
+    renderReport(id, data.scan, data.report, cmp);
   } catch (e) {
     try {
       const s = await api(`/api/scans/${id}`);
@@ -124,7 +127,7 @@ async function report(id) {
   }
 }
 
-function renderReport(id, scan, r) {
+function renderReport(id, scan, r, cmp) {
   const ov = r.overview, h = r.technical_health;
   main.innerHTML = `
     <div class="rhead"><div><h1>${esc(ov.domain)}</h1><div class="meta">${esc(ov.final_url || ov.input_url)} &middot; scanned ${esc(fmtDate(scan.finished_at))} &middot; ${r.pages_scanned.length} page(s)</div></div>
@@ -133,13 +136,15 @@ function renderReport(id, scan, r) {
     <div class="card hero"><div><div class="bigscore">${scoreText(ov.overall_opportunity_score)}<small> / 100</small></div><div class="meta">Opportunity score</div></div>
       <div><div class="health">${Object.entries(h.categories).map(([k, v]) => `<div><div class="h">${esc(label(k))} health</div><div class="v">${v.score}</div><div class="bar"><i style="width:${v.score}%"></i></div></div>`).join('')}</div>
       <p class="hint">${esc(ov.overall_score_method)} Health is a heuristic: ${esc(h.method)}</p></div></div>
+    ${compareCard(cmp)}
     <p style="margin-top:16px">${esc(ov.summary || '')}</p>
     <div class="tabs" role="tablist" id="tabs"></div><div id="panel" style="padding-top:18px"></div>`;
-  const tabs = [['opps', `Opportunities (${r.opportunities.length})`], ['findings', `Findings (${r.signals.filter((s) => s.finding_type !== 'observation').length})`], ['tech', 'Technology'], ['perf', 'Performance'], ['pages', `Pages (${r.pages_scanned.length})`], ['ai', 'AI analysis'], ['lim', 'Limitations']];
-  const views = { opps: () => oppsView(r), findings: () => findingsView(r), tech: () => techView(r), perf: () => perfView(r), pages: () => pagesView(r), ai: () => aiView(r, id), lim: () => limView(r) };
+  const nFeat = ((r.feature_suggestions || {}).rule_based || []).length + ((((r.feature_suggestions || {}).ai || {}).ideas) || []).length;
+  const tabs = [['opps', `Opportunities (${r.opportunities.length})`], ['site', 'On the site'], ['findings', `Findings (${r.signals.filter((s) => s.finding_type !== 'observation').length})`], ['feat', `Feature ideas (${nFeat})`], ['tech', 'Technology'], ['perf', 'Performance'], ['pages', `Pages (${r.pages_scanned.length})`], ['ai', 'AI analysis'], ['lim', 'Limitations']];
+  const views = { opps: () => oppsView(r), site: () => siteView(r), feat: () => featView(r, id), findings: () => findingsView(r), tech: () => techView(r), perf: () => perfView(r), pages: () => pagesView(r), ai: () => aiView(r, id), lim: () => limView(r) };
   const show = (k) => {
     document.querySelectorAll('.tab').forEach((t) => { t.classList.toggle('on', t.dataset.k === k); t.setAttribute('aria-selected', t.dataset.k === k); });
-    $('#panel').innerHTML = views[k](); if (k === 'ai') bindAI(id);
+    $('#panel').innerHTML = views[k](); if (k === 'ai' || k === 'feat') bindAI(id); if (k === 'site') bindSite(r);
   };
   $('#tabs').innerHTML = tabs.map(([k, n]) => `<button class="tab" role="tab" data-k="${k}">${esc(n)}</button>`).join('');
   document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => show(t.dataset.k)));
@@ -175,7 +180,8 @@ function sigRow(s) {
   return `<div class="sig"><div class="t"><span class="id">${esc(s.signal_id)}</span>${sevChip(s.severity)}<span class="chip neutral">${esc(label(s.finding_type))}</span><b>${esc(s.title)}</b><span class="meta">confidence ${esc(s.confidence)} &middot; ${s.scope === 'site' ? 'site-wide' : esc(s.affected_pages) + ' page(s)'}</span></div>
     <p>${esc(s.description)}</p>
     <details><summary>Evidence</summary><div class="in"><div class="ev"><div>${esc(s.evidence.observation)}</div><div class="u">${esc(s.evidence.url || '')}</div></div>
-    ${ex.slice(1).map((e) => `<div class="ev"><div>${esc(e.observation)}</div><div class="u">${esc(e.url || '')}</div></div>`).join('')}</div></details></div>`;
+    ${ex.slice(1).map((e) => `<div class="ev"><div>${esc(e.observation)}</div><div class="u">${esc(e.url || '')}</div></div>`).join('')}
+    ${(s.evidence.elements || []).map((e) => `<div class="ev"><div class="meta">${esc(e.label)} (${esc(e.device)}, ${esc(e.page)})</div><code class="snip">${esc(e.snippet)}</code></div>`).join('')}</div></details></div>`;
 }
 function findingsView(r) {
   const cats = [['technical', 'Technical'], ['seo', 'SEO'], ['performance', 'Performance'], ['ux', 'UX'], ['conversion', 'Conversion']];
@@ -235,3 +241,61 @@ function route() {
 }
 window.addEventListener('hashchange', route);
 loadSys(); route();
+
+
+/* ---------- v1.1: compare, on-the-site markers, feature ideas ---------- */
+function compareCard(c) {
+  if (!c || !c.previous) return '';
+  const chg = (v, unit = '') => v == null ? '-' : (v > 0 ? '+' : '') + v + unit;
+  const list = (t, arr) => arr.length ? `<details><summary>${esc(t)} (${arr.length})</summary><div class="in">${arr.map((x) => `<div class="ev">${sevChip(x.severity)} ${esc(x.title)} ${x.was ? `<span class="meta">(was ${esc(x.was)})</span>` : ''}</div>`).join('')}</div></details>` : '';
+  return `<div class="card" style="margin-top:16px"><b>Since the previous scan</b> <span class="meta">(${esc(fmtDate(c.previous.created_at))})</span>
+    <div class="health" style="margin-top:8px"><div><div class="h">Fixed</div><div class="v" style="color:var(--ok)">${c.resolved.length}</div></div><div><div class="h">New issues</div><div class="v" style="color:var(--high)">${c.new.length}</div></div>
+    <div><div class="h">Worse / better</div><div class="v">${c.worse.length} / ${c.better.length}</div></div><div><div class="h">Opportunity score</div><div class="v">${chg(c.score_change)}</div></div><div><div class="h">Health</div><div class="v">${chg(c.health_change)}</div></div></div>
+    ${list('Fixed', c.resolved)}${list('New', c.new)}${list('Got worse', c.worse)}${list('Improved', c.better)}</div>`;
+}
+
+let siteSel = 0;
+function siteView(r) {
+  const v = r.visual || [];
+  if (!v.length) return `<div class="card empty"><h3>No annotated screenshots</h3><p>Screenshots need browser analysis (Playwright + Chromium). Run <code>playwright install chromium</code> and make sure USE_BROWSER=true, then scan again.</p></div>`;
+  siteSel = Math.min(siteSel, v.length - 1);
+  const cur = v[siteSel];
+  const pills = v.map((x, i) => `<button class="tab pill ${i === siteSel ? 'on' : ''}" data-v="${i}">${esc(x.device === 'mobile' ? 'Mobile' : 'Desktop')}: ${esc(x.url.replace(/^https?:\/\/[^/]+/, '') || '/')} <span class="meta">(${x.markers.length})</span></button>`).join('');
+  const legend = cur.markers.map((m) => `<div class="lg" data-n="${m.n}"><span class="badge ${esc(m.severity)}">${m.n}</span><div><div>${sevChip(m.severity)} <b>${esc(m.title)}</b> <span class="meta">${esc(m.signal_id)}</span></div><div class="meta">${esc(m.label)}</div><code class="snip">${esc(m.snippet)}</code></div></div>`).join('');
+  const pageIssues = cur.page_issues.length ? `<h3 style="margin-top:16px">Issues on this page with no single spot</h3>${cur.page_issues.map((p) => `<div class="ev">${sevChip(p.severity)} <b>${esc(p.title)}</b> <span class="meta">${esc(p.signal_id)}</span><div class="meta">${esc(p.observation)}</div></div>`).join('')}` : '';
+  return `<p class="hint" style="margin-top:0">Numbered boxes mark the exact elements behind findings. Click a box or a list item to link them. Screenshots are taken by a headless browser at the time of the scan.</p>
+    <div class="tabs" style="margin-top:0;margin-bottom:14px">${pills}</div>
+    <div class="sitegrid ${cur.device}"><div class="shotwrap"><div class="shot" id="shot" style="aspect-ratio:${cur.width}/${cur.height}"><img src="${esc(cur.image)}" alt="Screenshot of ${esc(cur.url)}" loading="lazy">
+      ${cur.markers.map((m) => `<button class="mk ${esc(m.severity)}" data-n="${m.n}" aria-label="Issue ${m.n}: ${esc(m.title)}" title="${esc(m.title)}: ${esc(m.label)}" style="left:${(m.x / cur.width * 100).toFixed(3)}%;top:${(m.y / cur.height * 100).toFixed(3)}%;width:${Math.max(m.w / cur.width * 100, 0.8).toFixed(3)}%;height:${Math.max(m.h / cur.height * 100, 0.6).toFixed(3)}%"><i>${m.n}</i></button>`).join('')}</div>
+      ${cur.truncated ? '<p class="hint">Only the top part of this long page is shown.</p>' : ''}</div>
+    <div class="card legend-col">${cur.markers.length ? `<h3>${cur.markers.length} marked issue${cur.markers.length === 1 ? '' : 's'}</h3>${legend}` : '<h3>No element-level issues on this view</h3><p class="meta">Nothing in this screenshot could be tied to a specific element.</p>'}${pageIssues}</div></div>`;
+}
+function bindSite(r) {
+  document.querySelectorAll('[data-v]').forEach((b) => b.addEventListener('click', () => { siteSel = +b.dataset.v; $('#panel').innerHTML = siteView(r); bindSite(r); }));
+  const on = (n) => { document.querySelectorAll('.mk, .lg').forEach((e) => e.classList.toggle('hot', e.dataset.n === String(n)));
+    const lg = document.querySelector(`.lg[data-n="${n}"]`); if (lg) lg.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); };
+  document.querySelectorAll('.mk').forEach((m) => m.addEventListener('click', () => on(m.dataset.n)));
+  document.querySelectorAll('.lg').forEach((l) => l.addEventListener('click', () => { on(l.dataset.n); const mk = document.querySelector(`.mk[data-n="${l.dataset.n}"]`); if (mk) mk.scrollIntoView({ block: 'center', behavior: 'smooth' }); }));
+}
+
+const EFFORT = { S: 'Small effort', M: 'Medium effort', L: 'Large effort' };
+function ideaCard(i, ai) {
+  return `<article class="card idea"><div class="head"><div><span class="chip ${ai ? 'neutral' : 'ok'}">${ai ? 'AI idea, not a finding' : 'Rule-based suggestion'}</span> <span class="chip neutral">${esc(EFFORT[i.effort] || i.effort)}</span>${i.confidence ? ` <span class="chip neutral">fit: ${esc(i.confidence)}</span>` : ''}</div></div>
+    <h3 style="font-size:1.05rem;margin:8px 0 4px">${esc(i.title)}</h3>
+    <p style="margin:4px 0"><b>Why it fits this site:</b> ${esc(i.why_it_fits)}</p><p style="margin:4px 0"><b>What to build:</b> ${esc(i.what_to_build)}</p>
+    ${i.expected_benefit ? `<p style="margin:4px 0"><b>Possible benefit:</b> ${esc(i.expected_benefit)}</p>` : ''}${i.service ? `<p class="meta" style="margin:4px 0">Service: ${esc(i.service)}</p>` : ''}
+    ${(i.related_signal_ids || []).length ? `<p class="meta" style="margin:4px 0">Related findings: ${i.related_signal_ids.map(esc).join(', ')}</p>` : ''}</article>`;
+}
+function featView(r, id) {
+  const b = r.business_profile || {}, inv = r.feature_inventory || {}, fs = r.feature_suggestions || { rule_based: [], ai: null }, ai = fs.ai;
+  const profile = `<div class="card"><h3>Business profile (a guess, shown with its evidence)</h3>
+    <p style="margin:4px 0">${b.type && b.type !== 'unknown' ? `<b>${esc(b.label)}</b> <span class="meta">confidence ${esc(b.confidence)}</span>` : `<b>${esc(b.label || 'Unknown')}</b> <span class="meta">not enough evidence to suggest rule-based features</span>`}</p>
+    ${(b.evidence || []).length ? `<p class="meta" style="margin:4px 0">Matched: ${b.evidence.map(esc).join(', ')}</p>` : ''}</div>`;
+  const chips = Object.entries(inv).map(([k, v]) => `<span class="chip ${v.present ? 'ok' : 'neutral'}" title="${esc(v.evidence)}">${v.present ? '&#10003; ' : ''}${esc(v.label)}${v.present ? '' : ': not detected'}</span>`).join(' ');
+  const aiBlock = !ai ? '' : ai.status === 'ok' ? (ai.ideas.length ? ai.ideas.map((i) => ideaCard(i, true)).join('') : '<div class="msg info">The model returned no ideas that passed the safety checks.</div>')
+    : `<div class="msg warn">AI feature ideas are not available${ai.error ? ': ' + esc(ai.error) : ''}. Rule-based suggestions above are unaffected.</div>`;
+  return `${profile}<h2>Features detected on the scanned pages</h2><div class="card"><div class="tech">${chips}</div><p class="hint">"Not detected" means not seen on the scanned pages. It may exist elsewhere or run server-side.</p></div>
+    <h2>Rule-based suggestions</h2>${fs.rule_based.length ? fs.rule_based.map((i) => ideaCard(i, false)).join('') : '<div class="card empty"><p>No rule-based suggestions: either the business type was unclear or the common features were already detected.</p></div>'}
+    <h2>AI-tailored ideas <span class="chip neutral">ideas, not findings</span></h2>
+    <div class="card" style="margin-bottom:14px;display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap"><div class="meta">Generated by ${ai && ai.model ? esc(ai.provider + ' / ' + ai.model) : 'your local model'} from the site's content summary and the findings above. Ideas for features already detected are removed.</div><button class="btn" id="rerun">Generate again</button></div><div id="aimsg"></div>${aiBlock}`;
+}

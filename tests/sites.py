@@ -27,14 +27,15 @@ def realestate(base: str) -> dict:
 
 
 def healthy(base: str) -> dict:
-    nav = '<nav><a href="/">Home</a> <a href="/services">Services</a> <a href="/contact">Contact</a></nav>'
-    common = f'{VIEWPORT}<link rel="canonical" href="{base}"><meta property="og:title" content="x"><meta property="og:description" content="y">'
+    nav = '<nav><a href="/">Home</a> <a href="/services">Services</a> <a href="/contact">Contact</a> <a href="/privacy">Privacy policy</a></nav>'
+    common = f'{VIEWPORT}<link rel="icon" href="data:,"><link rel="canonical" href="{base}"><meta property="og:title" content="x"><meta property="og:description" content="y">'
     ld = '<script type="application/ld+json">{"@type":"LocalBusiness","name":"Acme"}</script>'
     form = '<form action="/send" method="post"><label for="e">Email</label><input id="e" type="email" name="email"><label for="m">Message</label><textarea id="m" name="m"></textarea><button type="submit">Send</button></form>'
     return {
         "/": (200, {"Content-Encoding": "identity"}, HTML("Acme Plumbing - Fast local repairs", f'<h1>Acme Plumbing</h1>{nav}<a class="btn" href="/contact">Get a free quote</a><p>{LOREM} Call 555-0100.</p><a href="tel:+15550100">Call</a>', common + '<meta name="description" content="Acme fast local plumbing repairs across the city with transparent pricing">' + ld)),
         "/services": (200, {}, HTML("Plumbing services and pricing | Acme", f"<h1>Services</h1>{nav}<p>{LOREM}</p>", common.replace(base, base + "services") + '<meta name="description" content="All the plumbing services Acme offers, from leaks to full bathroom installs">')),
         "/contact": (200, {}, HTML("Contact Acme Plumbing today", f"<h1>Contact</h1>{nav}<p>{LOREM}</p>{form}", common.replace(base, base + "contact") + '<meta name="description" content="Contact Acme Plumbing for a quote, emergency repairs, or general questions today">')),
+        "/privacy": (200, {}, HTML("Privacy policy | Acme Plumbing", f"<h1>Privacy policy</h1>{nav}<p>{LOREM}</p>", common.replace(base, base + "privacy") + '<meta name="description" content="How Acme Plumbing collects, uses and protects the personal information you share with us">')),
         "/robots.txt": (200, {"Content-Type": "text/plain"}, f"User-agent: *\nAllow: /\nSitemap: {base}sitemap.xml\n"),
         "/sitemap.xml": (200, {"Content-Type": "application/xml"}, f'<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>{base}</loc></url><url><loc>{base}services</loc></url><url><loc>{base}contact</loc></url></urlset>'),
     }

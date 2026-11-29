@@ -98,7 +98,9 @@ def test_healthy_site_only_gets_evidence_backed_opportunities(client, servers):
     rep = client.get(f"/api/scans/{done['id']}/report").json()["report"]
     # The only real problems are HTTP (test server has no TLS) and missing security headers: no SEO/mobile/conversion/health work is invented
     rules = {o["rule_id"] for o in rep["opportunities"]}
-    assert rep["technical_health"]["overall"] >= 85 and rules <= {"security_hardening", "analytics_tracking"}
+    # (the test server's plain 404 page and 'Python/3.x' Server header are also real, low-severity findings)
+    assert rep["technical_health"]["overall"] >= 85 and rules <= {"security_hardening", "analytics_tracking", "ux_navigation"}
+    assert not rules & {"seo_foundations", "mobile_experience", "conversion_enquiry", "site_health", "performance"}
 
 
 def test_unreachable_site_fails_cleanly(client):

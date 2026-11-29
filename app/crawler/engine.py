@@ -1,6 +1,7 @@
 """Crawl orchestration: homepage -> robots/sitemap -> prioritised internal crawl -> link & resource checks -> browser."""
 from __future__ import annotations
 
+import secrets
 from collections import defaultdict
 from urllib.parse import urldefrag, urlsplit, urlunsplit
 
@@ -72,6 +73,7 @@ class CrawlEngine:
                 return ctx
             base_host = urlsplit(home_res.final_url).hostname or ""
             ctx.homepage_headers = home_res.headers
+            ctx.homepage_cookies = home_res.set_cookies
             home = build_page(home_res, 0, base_host, is_home=True)
             ctx.pages.append(home)
             self.log("info", f"Homepage {home.final_url} -> HTTP {home.status_code} in {home.load_ms} ms")
@@ -85,6 +87,8 @@ class CrawlEngine:
             self.log("info", f"sitemap.xml: {'found, %d URLs' % len(ctx.sitemap.urls) if ctx.sitemap.exists else 'not found'}")
 
             await self._crawl(fetcher, ctx, home, base_host)
+            await self.progress("probes", 52, "Probing 404 handling and hostname variants")
+            await self._probes(fetcher, ctx, home)
             await self.progress("links", 55, "Checking internal links")
             await self._check_links(fetcher, ctx, base_host)
             await self.progress("resources", 62, "Measuring page resources")
@@ -142,6 +146,42 @@ class CrawlEngine:
                         add(l["href"], depth + 1)
         ctx.discovered_not_crawled = len(frontier)
 
+
+    async def _probes(self, fetcher: Fetcher, ctx: SiteContext, home: PageData) -> None:
+        """Three tiny extra requests: unknown-URL behaviour, www/non-www duplicate, favicon.ico."""
+        sp = urlsplit(home.final_url)
+        origin = f"{sp.scheme}://{sp.netloc}"
+        base_host = sp.hostname or ""
+        path = f"/ws-probe-{secrets.token_hex(4)}"
+        if not self.s.respect_robots or ctx.robots.allowed(self.s.user_agent, origin + path):
+            res = await fetcher.fetch(origin + path)
+            if res.error is None and res.status_code:
+                nav = 0
+                if res.is_html and res.text:
+                    nav = sum(1 for l in parse_html(res.text, res.final_url, base_host)["links"] if l["internal"])
+                ctx.not_found_probe = {"url": origin + path, "status": res.status_code, "html": res.is_html, "internal_links": nav, "words": len(res.text.split())}
+        import ipaddress
+        try:
+            ipaddress.ip_address(base_host)
+            is_ip = True
+        except ValueError:
+            is_ip = base_host == "localhost"
+        if not is_ip:
+            variant = base_host[4:] if base_host.startswith("www.") else "www." + base_host
+            vurl = f"{sp.scheme}://{variant}" + (f":{sp.port}" if sp.port else "") + "/"
+            vres = await fetcher.fetch(vurl, read_body=False)
+            ctx.host_variant_probe = {"url": vurl, "status": vres.status_code, "final_url": vres.final_url, "error": vres.error,
+                                      "stays_on_variant": bool(vres.status_code and vres.status_code < 400 and (urlsplit(vres.final_url).hostname or "") == variant)}
+        if not home.has_favicon:
+            fres = await fetcher.fetch(origin + "/favicon.ico", read_body=False)
+            ctx.favicon_status = {"status": fres.status_code, "content_type": fres.content_type}
+
+    def _broken_urls(self, ctx: SiteContext) -> set:
+        bad = {c["url"] for c in ctx.link_checks if (c["status"] or 0) >= 400 and c["status"] not in (401, 403, 429, 999)}
+        bad |= {p.url for p in ctx.pages if (p.status_code or 0) >= 400 and p.status_code not in (401, 403, 429, 999)}
+        bad |= {p.final_url for p in ctx.pages if (p.status_code or 0) >= 400 and p.status_code not in (401, 403, 429, 999)}
+        return bad | {u.rstrip("/") for u in bad}
+
     async def _check_links(self, fetcher: Fetcher, ctx: SiteContext, base_host: str) -> None:
         crawled = {canonical_key(p.final_url) for p in ctx.pages} | {canonical_key(p.url) for p in ctx.pages}
         sources: dict[str, set[str]] = defaultdict(set)
@@ -185,12 +225,13 @@ class CrawlEngine:
                 self.log("warning", ctx.browser_note)
                 return
             targets = [home]
+            broken = self._broken_urls(ctx)
             for p in ctx.html_pages:
                 thin_js = p.word_count < 60 and len(p.scripts) >= 3
                 if p is not home and (thin_js or p.page_type in ("contact", "services")) and len(targets) < 3:
                     targets.append(p)
             for p in targets:
-                br = await session.analyze(p.final_url, mobile_check=(p is home))
+                br = await session.analyze(p.final_url, mobile_check=(p is home), broken_urls=broken, screenshots=True)
                 ctx.browser[p.final_url] = br
                 if br.error:
                     self.log("warning", f"Browser analysis failed for {p.final_url}: {br.error}")

@@ -29,6 +29,12 @@ class SiteContext:
     fetch_error: str | None = None
     homepage_headers: dict = field(default_factory=dict)
     discovered_not_crawled: int = 0
+    homepage_cookies: list[str] = field(default_factory=list)
+    not_found_probe: dict | None = None  # {url,status,final_url,has_nav_links}
+    host_variant_probe: dict | None = None  # {url,status,final_url,identical_host}
+    favicon_status: dict | None = None
+    business: dict | None = None
+    feature_inventory: dict | None = None
     technologies: list[dict] = field(default_factory=list)  # filled by the technology analyzer
 
     @property

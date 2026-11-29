@@ -28,7 +28,7 @@ def create_app(settings: Settings | None = None, ai_provider=None) -> FastAPI:
         yield
         await app.state.scans.wait_all()
 
-    app = FastAPI(title="WebSignal Intelligence", version="1.0.0", lifespan=lifespan)
+    app = FastAPI(title="WebSignal Intelligence", version="1.1.0", lifespan=lifespan)
     app.state.settings = settings
     app.state.scans = ScanService(settings, ai_provider=ai_provider)
     app.include_router(scans.router)

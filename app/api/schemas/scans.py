@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 class ScanCreate(BaseModel):
     url: str = Field(..., min_length=3, max_length=2048, description="Public website URL, e.g. https://example.com")
+    max_pages: int | None = Field(None, ge=1, le=30, description="Optional page limit for this scan (1-30)")
 
 
 def scan_to_dict(scan, domain: str | None = None) -> dict:

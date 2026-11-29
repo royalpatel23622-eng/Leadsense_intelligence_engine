@@ -21,6 +21,9 @@ try:  # pragma: no cover - import guard
 except Exception:  # pragma: no cover
     PLAYWRIGHT_IMPORTED = False
 
+MAX_SHOT_HEIGHT = 4500
+MAX_MOBILE_SHOT_HEIGHT = 3600
+
 PERF_JS = """() => {
   const nav = performance.getEntriesByType('navigation')[0];
   const res = performance.getEntriesByType('resource').map(r => ({
@@ -28,6 +31,61 @@ PERF_JS = """() => {
     encoded: r.encodedBodySize || 0, decoded: r.decodedBodySize || 0, duration: r.duration }));
   const paint = performance.getEntriesByType('paint').map(p => ({name: p.name, start: p.startTime}));
   return {nav: nav ? nav.toJSON() : null, res, paint};
+}"""
+
+MARKERS_JS = """(args) => {
+  const broken = new Set(args.broken || []);
+  const https = location.protocol === 'https:';
+  const sx = window.scrollX, sy = window.scrollY, out = [];
+  const rect = el => { const r = el.getBoundingClientRect(); return {x: Math.round(r.left + sx), y: Math.round(r.top + sy), w: Math.round(r.width), h: Math.round(r.height)}; };
+  const visible = el => { const r = el.getBoundingClientRect(); const cs = getComputedStyle(el);
+    return r.width >= 6 && r.height >= 6 && cs.visibility !== 'hidden' && cs.display !== 'none' && cs.opacity !== '0'; };
+  const snip = el => (el.outerHTML || '').replace(/\\s+/g, ' ').slice(0, 150);
+  const count = t => out.filter(o => o.type === t).length;
+  const add = (type, el, label) => { if (count(type) >= 8 || out.length >= 40 || !visible(el)) return; out.push(Object.assign({type, label, snippet: snip(el)}, rect(el))); };
+  const name = el => (el.innerText || el.textContent || '').trim() || el.getAttribute('aria-label') || el.getAttribute('aria-labelledby') || el.getAttribute('title')
+    || (el.querySelector('img[alt]:not([alt=""])') ? 'img' : '') || (el.querySelector('svg title') ? 'svg' : '') || el.getAttribute('value') || '';
+  document.querySelectorAll('img:not([alt])').forEach(el => { if (el.getAttribute('role') !== 'presentation' && el.getAttribute('aria-hidden') !== 'true') add('images_missing_alt', el, 'Image has no alt attribute'); });
+  document.querySelectorAll('img').forEach(el => { if ((!el.getAttribute('width') || !el.getAttribute('height')) && el.getBoundingClientRect().width >= 40) add('images_missing_dimensions', el, 'Image has no width/height attributes'); });
+  document.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=image]):not([type=reset]):not([type=search]), textarea, select').forEach(el => {
+    const labelled = el.getAttribute('aria-label') || el.getAttribute('aria-labelledby') || (el.id && document.querySelector('label[for="' + CSS.escape(el.id) + '"]')) || el.closest('label');
+    if (!labelled) add('form_missing_labels', el, 'Form field has no label'); });
+  document.querySelectorAll('form').forEach(f => {
+    const fields = f.querySelectorAll('input:not([type=hidden]), textarea, select').length;
+    if (fields && !f.querySelector('button:not([type=button]):not([type=reset]), input[type=submit], input[type=image]')) add('form_without_submit', f, 'Form has no submit button');
+    if (https && (f.getAttribute('action') || '').toLowerCase().startsWith('http://')) add('insecure_form_action', f, 'Form posts to an insecure http:// address'); });
+  const h1s = document.querySelectorAll('h1'); if (h1s.length > 1) h1s.forEach(h => add('multiple_h1', h, 'One of ' + h1s.length + ' H1 headings'));
+  let prev = 0; let skipped = false;
+  document.querySelectorAll('h1,h2,h3,h4,h5,h6').forEach(h => { const l = +h.tagName[1]; if (!skipped && prev && l - prev > 1) { add('heading_hierarchy_skips', h, 'Heading jumps from H' + prev + ' to H' + l); skipped = true; } prev = l; });
+  document.querySelectorAll('a[href], button').forEach(el => { if (!name(el)) add('empty_link_text', el, 'Link or button has no accessible name'); });
+  const generic = new Set(['click here', 'here', 'submit', 'read more', 'learn more', 'more', 'go', 'send', 'continue']);
+  document.querySelectorAll('a, button').forEach(el => { const t = (el.innerText || '').trim().toLowerCase();
+    if (generic.has(t) && (el.tagName === 'BUTTON' || /btn|button|cta/i.test(el.className))) add('weak_cta_wording', el, 'Generic call-to-action wording: ' + t); });
+  if (broken.size) document.querySelectorAll('a[href]').forEach(a => { try { const u = new URL(a.href); u.hash = ''; if (broken.has(u.href) || broken.has(u.href.replace(/\\/$/, ''))) add('broken_internal_link', a, 'Link points to a broken page'); } catch (e) {} });
+  if (https) document.querySelectorAll('[src^="http://"]').forEach(el => add('mixed_content', el, 'Insecure http:// resource on an https page'));
+  const ctaRe = /\\b(contact|book|get started|quote|call|enquir|inquir|buy|shop|order|sign up|schedule|request|demo|apply|register|appointment)\\b/i;
+  const ctas = [];
+  document.querySelectorAll('a, button').forEach(el => { const t = (el.innerText || '').trim(); if (t && t.length <= 40 && ctaRe.test(t) && visible(el)) ctas.push({text: t, top: Math.round(el.getBoundingClientRect().top + sy)}); });
+  return {markers: out, docHeight: document.documentElement.scrollHeight, ctas: ctas.slice(0, 25)};
+}"""
+
+MOBILE_JS = """() => {
+  const iw = window.innerWidth, sx = window.scrollX, sy = window.scrollY;
+  const rect = el => { const r = el.getBoundingClientRect(); return {x: Math.round(r.left + sx), y: Math.round(r.top + sy), w: Math.round(r.width), h: Math.round(r.height)}; };
+  const snip = el => (el.outerHTML || '').replace(/\\s+/g, ' ').slice(0, 150);
+  const over = [], small = [];
+  document.querySelectorAll('body *').forEach(el => {
+    const r = el.getBoundingClientRect(); if (r.width < 2 || r.height < 2) return;
+    const cs = getComputedStyle(el); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.position === 'fixed') return;
+    if (r.right > iw + 2) { const p = el.parentElement; const pr = p ? p.getBoundingClientRect() : null;
+      if (!pr || pr.right <= iw + 2) over.push({amount: Math.round(r.right - iw), el}); }
+    if (el.matches('a[href], button, select, input[type=submit], input[type=button], input[type=checkbox], input[type=radio]')) {
+      if (r.width < 24 || r.height < 24) { const inline = cs.display === 'inline' && el.parentElement && (el.parentElement.innerText || '').length > (el.innerText || '').length + 20;
+        if (!inline) small.push(el); } } });
+  over.sort((a, b) => b.amount - a.amount);
+  const markers = over.slice(0, 5).map(o => Object.assign({type: 'mobile_horizontal_overflow', label: 'Extends ' + o.amount + 'px past the screen edge', snippet: snip(o.el)}, rect(o.el)));
+  small.slice(0, 8).forEach(el => markers.push(Object.assign({type: 'small_tap_targets', label: 'Tap target is ' + Math.round(el.getBoundingClientRect().width) + 'x' + Math.round(el.getBoundingClientRect().height) + 'px (minimum 24x24)', snippet: snip(el)}, rect(el))));
+  return {markers, small_total: small.length, docHeight: document.documentElement.scrollHeight, scrollWidth: document.documentElement.scrollWidth};
 }"""
 
 
@@ -53,6 +111,17 @@ class BrowserResult:
     console_errors: int = 0
     blocked_requests: list = field(default_factory=list)
     measurement_type: str = "browser_measurement"  # clearly NOT lighthouse
+    screenshot: bytes | None = None
+    shot_w: int = 0
+    shot_h: int = 0
+    markers: list = field(default_factory=list)
+    cta_tops: list = field(default_factory=list)
+    doc_height: int = 0
+    mobile_screenshot: bytes | None = None
+    mobile_shot_w: int = 0
+    mobile_shot_h: int = 0
+    mobile_markers: list = field(default_factory=list)
+    small_tap_targets: int = 0
 
 
 def browser_support() -> tuple[bool, str]:
@@ -132,7 +201,7 @@ class BrowserSession:
         await ctx.route("**/*", lambda route: self._guard(route, blocked))
         return ctx
 
-    async def analyze(self, url: str, mobile_check: bool = True) -> BrowserResult:
+    async def analyze(self, url: str, mobile_check: bool = True, broken_urls: set | None = None, screenshots: bool = True) -> BrowserResult:
         res = BrowserResult(url=url)
         if not self.available:
             res.available, res.error = False, self.unavailable_reason or "browser unavailable"
@@ -150,6 +219,16 @@ class BrowserSession:
             res.rendered_html = await page.content()
             perf = await page.evaluate(PERF_JS)
             self._fill_perf(res, perf)
+            try:
+                facts = await page.evaluate(MARKERS_JS, {"broken": sorted(broken_urls or [])})
+                res.markers, res.cta_tops, res.doc_height = facts["markers"], facts["ctas"], facts["docHeight"]
+                if screenshots and res.doc_height:
+                    h = min(res.doc_height, MAX_SHOT_HEIGHT)
+                    res.screenshot = await page.screenshot(type="jpeg", quality=58, full_page=True, scale="css", clip={"x": 0, "y": 0, "width": 1366, "height": h})
+                    res.shot_w, res.shot_h = 1366, h
+                    res.markers = [m for m in res.markers if m["y"] < h]
+            except Exception as exc:  # layout facts / screenshot are best-effort
+                self.log("warning", f"Visual capture failed for {url}: {str(exc).splitlines()[0][:120]}")
         except Exception as exc:
             res.error = f"{type(exc).__name__}: {str(exc).splitlines()[0][:200]}"
         finally:
@@ -162,9 +241,17 @@ class BrowserSession:
                 mpage = await mctx.new_page()
                 await mpage.goto(res.final_url or url, wait_until="load", timeout=timeout_ms)
                 await mpage.wait_for_timeout(400)
-                dims = await mpage.evaluate("() => ({sw: document.documentElement.scrollWidth, iw: window.innerWidth})")
-                res.mobile_scroll_width = int(dims["sw"])
-                res.mobile_overflow = dims["sw"] > dims["iw"] + 2
+                m = await mpage.evaluate(MOBILE_JS)
+                res.mobile_scroll_width = int(m["scrollWidth"])
+                res.mobile_overflow = m["scrollWidth"] > 390 + 2
+                res.small_tap_targets = int(m["small_total"])
+                res.mobile_markers = m["markers"]
+                if screenshots and m["docHeight"]:
+                    h = min(int(m["docHeight"]), MAX_MOBILE_SHOT_HEIGHT)
+                    w = max(390, min(int(m["scrollWidth"]), 900))
+                    res.mobile_screenshot = await mpage.screenshot(type="jpeg", quality=58, full_page=True, scale="css", clip={"x": 0, "y": 0, "width": w, "height": h})
+                    res.mobile_shot_w, res.mobile_shot_h = w, h
+                    res.mobile_markers = [mk for mk in res.mobile_markers if mk["y"] < h and mk["x"] < w]
             except Exception as exc:
                 self.log("warning", f"Mobile check failed for {url}: {str(exc).splitlines()[0][:120]}")
             finally:

@@ -11,8 +11,8 @@ from pydantic import ValidationError
 from app.ai.base import AIInvalidResponse, AIProvider, AIProviderError, AIUnavailable
 from app.ai.ollama_cloud import OllamaCloudProvider
 from app.ai.ollama_local import OllamaLocalProvider
-from app.ai.prompts import SYSTEM_PROMPT, build_payload, build_user_prompt
-from app.ai.schemas import AIAnalysis
+from app.ai.prompts import FEATURE_SYSTEM_PROMPT, SYSTEM_PROMPT, build_feature_payload, build_feature_prompt, build_payload, build_user_prompt
+from app.ai.schemas import AIAnalysis, FeatureIdeas
 from app.config import Settings
 
 
@@ -151,3 +151,74 @@ async def run_ai_analysis(settings: Settings, report: dict, provider: AIProvider
         except AIProviderError as exc:
             return AIResult("unavailable", provider.name, provider.model, error=str(exc), duration_ms=ms())
     return AIResult("invalid_response", provider.name, provider.model, error=last_err, duration_ms=ms())
+
+
+def ground_features(parsed: FeatureIdeas, payload: dict) -> tuple[list[dict], list[str]]:
+    """Drop ideas for features already present, unknown ids, duplicates, unsupported numbers/intent claims."""
+    warnings: list[str] = []
+    allowed = _numbers_in(json.dumps(payload))
+    present = {k for k, v in payload["feature_inventory"].items() if v["present"]}
+    sig_ids = {s["signal_id"] for s in payload["signals"]}
+    cats = set(payload["allowed_categories"])
+    out, seen = [], set()
+    for idea in parsed.ideas:
+        d = idea.model_dump()
+        cat = d["category"] if d["category"] in cats else "other"
+        d["category"] = cat
+        if cat in present:
+            warnings.append(f"Dropped idea '{d['title'][:50]}': {cat} is already present on the site")
+            continue
+        key = (cat, re.sub(r"\W+", " ", d["title"].lower()).strip())
+        if key in seen or (cat != "other" and any(k[0] == cat for k in seen)):
+            warnings.append(f"Dropped duplicate idea '{d['title'][:50]}'")
+            continue
+        for f in ("why_it_fits", "what_to_build", "expected_benefit"):
+            d[f] = _clean_text(d[f], allowed, warnings)
+        if not d["why_it_fits"] or not d["what_to_build"]:
+            warnings.append(f"Dropped idea '{d['title'][:50]}' after removing unsupported statements")
+            continue
+        d["related_signal_ids"] = [i for i in d["related_signal_ids"] if i in sig_ids]
+        d["source"] = "ai"
+        seen.add(key)
+        out.append(d)
+    return out, warnings
+
+
+async def run_ai_features(settings: Settings, report: dict, provider: AIProvider | None = None) -> dict:
+    """Second AI call: site-specific feature ideas. Never raises; always returns a status dict."""
+    provider = provider or get_provider(settings)
+    base = {"status": "disabled", "provider": settings.ai_provider, "model": "", "ideas": [], "warnings": [], "error": None, "duration_ms": 0}
+    if provider is None:
+        return {**base, "error": "AI provider disabled (AI_PROVIDER=none)"}
+    base.update(provider=provider.name, model=provider.model)
+    started = time.monotonic()
+    ms = lambda: int((time.monotonic() - started) * 1000)
+    st = await provider.status()
+    if not st.ready:
+        return {**base, "status": "unavailable", "error": st.message, "duration_ms": ms()}
+    if not report.get("business_profile") or not report.get("pages_scanned"):
+        return {**base, "status": "unavailable", "error": "Not enough scanned content to suggest features.", "duration_ms": ms()}
+    payload = build_feature_payload(report)
+    user = build_feature_prompt(payload)
+    schema = FeatureIdeas.model_json_schema()
+    repair, last = None, "unknown"
+    for _ in range(2):
+        try:
+            raw = await provider.generate_json(FEATURE_SYSTEM_PROMPT, user, schema, repair_note=repair)
+            text = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw or "").strip())
+            if not text.startswith("{") and "{" in text and "}" in text:
+                text = text[text.find("{"):text.rfind("}") + 1]
+            if not text:
+                raise AIInvalidResponse("Model returned an empty response")
+            try:
+                parsed = FeatureIdeas.model_validate(json.loads(text))
+            except (json.JSONDecodeError, ValidationError) as exc:
+                raise AIInvalidResponse(f"Invalid feature JSON: {str(exc).splitlines()[0]}") from exc
+            ideas, warnings = ground_features(parsed, payload)
+            return {**base, "status": "ok", "ideas": ideas, "warnings": warnings, "duration_ms": ms()}
+        except AIInvalidResponse as exc:
+            last = str(exc)
+            repair = f"Your previous reply was rejected: {last}. Reply again with ONLY one valid JSON object matching the schema."
+        except AIProviderError as exc:
+            return {**base, "status": "unavailable", "error": str(exc), "duration_ms": ms()}
+    return {**base, "status": "invalid_response", "error": last, "duration_ms": ms()}
